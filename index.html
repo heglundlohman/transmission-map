@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>US Transmission Lines (230kV / 345kV / 500kV)</title>
+
+  <!-- Leaflet -->
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+
+  <style>
+    html, body { height: 100%; margin: 0; }
+    #map { height: 100%; width: 100%; }
+
+    .panel {
+      background: rgba(255,255,255,0.92);
+      padding: 10px 12px;
+      border-radius: 8px;
+      box-shadow: 0 1px 8px rgba(0,0,0,0.25);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.2;
+    }
+    .panel h4 { margin: 0 0 8px 0; font-size: 14px; }
+
+    .legend-row { display: flex; align-items: center; margin: 6px 0; gap: 8px; }
+    .legend-swatch { width: 34px; height: 0; border-top-width: 4px; border-top-style: solid; }
+
+    .note { margin-top: 8px; font-size: 12px; color: #333; }
+    .status { margin-top: 8px; font-size: 12px; color: #222; }
+    .status div { margin: 4px 0; }
+    .muted { color: #555; }
+
+    .leaflet-control-layers { font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <script>
+    // Data source: HIFLD US Electric Power Transmission Lines (FeatureServer)
+    // Layer endpoint (FeatureServer/0):
+    // https://services2.arcgis.com/LYMgRMwHfrWWEg3s/ArcGIS/rest/services/HIFLD_US_Electric_Power_Transmission_Lines/FeatureServer/0
+    const serviceUrl = "https://services2.arcgis.com/LYMgRMwHfrWWEg3s/ArcGIS/rest/services/HIFLD_US_Electric_Power_Transmission_Lines/FeatureServer/0";
+    const queryUrl = serviceUrl + "/query";
+
+    // Map init
+    const map = L.map('map', {
+      center: [39.5, -98.35],
+      zoom: 4,
+      worldCopyJump: true,
+      preferCanvas: true
+    });
+
+    // Basemap: CartoDB Dark Matter (good contrast for yellow)
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+      subdomains: 'abcd',
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+    }).addTo(map);
+
+    // Canvas renderer helps with large polyline counts
+    const canvasRenderer = L.canvas({ padding: 0.5 });
+
+    const styleLine = (hexColor) => ({
+      color: hexColor,
+      weight: 1.6,
+      opacity: 0.95
+    });
+
+    // Create empty GeoJSON layers (we'll page data in so we don't hit the 2000-record limit)
+    const layer230 = L.geoJSON(null, { style: () => styleLine('#0000FF'), renderer: canvasRenderer });
+    const layer345 = L.geoJSON(null, { style: () => styleLine('#FFFF00'), renderer: canvasRenderer });
+    const layer500 = L.geoJSON(null, { style: () => styleLine('#FF0000'), renderer: canvasRenderer });
+
+    layer230.addTo(map);
+    layer345.addTo(map);
+    layer500.addTo(map);
+
+    // Layer toggles
+    const overlays = {
+      '230 kV (Blue)': layer230,
+      '345 kV (Yellow)': layer345,
+      '500 kV (Red)': layer500
+    };
+    L.control.layers(null, overlays, { collapsed: false }).addTo(map);
+
+    // Legend + status control
+    const legend = L.control({ position: 'bottomright' });
+    const statusState = {
+      '230': { loaded: 0, done: false, err: null },
+      '345': { loaded: 0, done: false, err: null },
+      '500': { loaded: 0, done: false, err: null }
+    };
+
+    function statusLine(voltage) {
+      const s = statusState[String(voltage)];
+      if (s.err) return `<span style="color:#a00">${voltage} kV: error (${s.err})</span>`;
+      if (s.done) return `${voltage} kV: <b>${s.loaded.toLocaleString()}</b> features loaded`;
+      return `${voltage} kV: <b>${s.loaded.toLocaleString()}</b> loaded <span class="muted">(loading…)</span>`;
+    }
+
+    legend.onAdd = function () {
+      const div = L.DomUtil.create('div', 'panel');
+      div.innerHTML = `
+        <h4>Transmission Lines</h4>
+        <div class="legend-row"><span class="legend-swatch" style="border-top-color:#0000FF"></span><span>230 kV</span></div>
+        <div class="legend-row"><span class="legend-swatch" style="border-top-color:#FFFF00"></span><span>345 kV</span></div>
+        <div class="legend-row"><span class="legend-swatch" style="border-top-color:#FF0000"></span><span>500 kV</span></div>
+        <div class="status" id="statusBox">
+          <div id="s230">${statusLine(230)}</div>
+          <div id="s345">${statusLine(345)}</div>
+          <div id="s500">${statusLine(500)}</div>
+        </div>
+        <div class="note">Source: HIFLD transmission line feature layer (public).</div>
+      `;
+      return div;
+    };
+    legend.addTo(map);
+
+    function refreshStatus() {
+      const s230 = document.getElementById('s230');
+      const s345 = document.getElementById('s345');
+      const s500 = document.getElementById('s500');
+      if (s230) s230.innerHTML = statusLine(230);
+      if (s345) s345.innerHTML = statusLine(345);
+      if (s500) s500.innerHTML = statusLine(500);
+    }
+
+    async function fetchAllByVoltage(voltage, targetLayer) {
+      // ArcGIS FeatureServer query limit is typically 2000 records per request.
+      // We page through using resultOffset / resultRecordCount.
+      const batchSize = 2000;
+      let offset = 0;
+
+      while (true) {
+        const params = new URLSearchParams({
+          where: `VOLTAGE = ${voltage}`,
+          outFields: 'ID,VOLTAGE,OWNER,STATUS',
+          returnGeometry: 'true',
+          f: 'geojson',
+          outSR: '4326',
+          resultOffset: String(offset),
+          resultRecordCount: String(batchSize),
+          orderByFields: 'OBJECTID_1',
+          geometryPrecision: '5'
+        });
+
+        const url = `${queryUrl}?${params.toString()}`;
+        const resp = await fetch(url);
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+
+        const data = await resp.json();
+        const feats = (data && data.features) ? data.features : [];
+        if (!feats.length) break;
+
+        targetLayer.addData(data);
+        statusState[String(voltage)].loaded += feats.length;
+        refreshStatus();
+
+        offset += feats.length;
+
+        // If we got fewer than batchSize, we reached the end.
+        if (feats.length < batchSize) break;
+      }
+
+      statusState[String(voltage)].done = true;
+      refreshStatus();
+    }
+
+    function bindClickPopup(targetLayer) {
+      targetLayer.on('click', (e) => {
+        const p = e.layer && e.layer.feature ? e.layer.feature.properties : {};
+        const id = p && p.ID ? p.ID : '(no ID)';
+        const v  = p && p.VOLTAGE ? p.VOLTAGE : '(unknown)';
+        const owner = p && p.OWNER ? p.OWNER : '(unknown)';
+        const status = p && p.STATUS ? p.STATUS : '(unknown)';
+        const html = `<b>Transmission Line</b><br/>ID: ${id}<br/>Voltage: ${v} kV<br/>Owner: ${owner}<br/>Status: ${status}`;
+        L.popup().setLatLng(e.latlng).setContent(html).openOn(map);
+      });
+    }
+
+    bindClickPopup(layer230);
+    bindClickPopup(layer345);
+    bindClickPopup(layer500);
+
+    // Kick off loading for each voltage.
+    // (Runs concurrently; you can comment out voltages you don't need.)
+    (async () => {
+      try {
+        await Promise.all([
+          fetchAllByVoltage(230, layer230).catch(err => { statusState['230'].err = err.message; refreshStatus(); }),
+          fetchAllByVoltage(345, layer345).catch(err => { statusState['345'].err = err.message; refreshStatus(); }),
+          fetchAllByVoltage(500, layer500).catch(err => { statusState['500'].err = err.message; refreshStatus(); })
+        ]);
+      } catch (err) {
+        console.error(err);
+      }
+    })();
+  </script>
+</body>
+</html>
